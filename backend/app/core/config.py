@@ -1,6 +1,7 @@
 """Environment-based configuration. No secrets are hardcoded; see .env.example."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr
@@ -23,8 +24,16 @@ class Settings(BaseSettings):
     api_key: SecretStr | None = None
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
-    # Upload restrictions (enforced in the ingestion phase).
-    max_upload_bytes: int = 10 * 1024 * 1024
+    # Upload restrictions.
+    max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+
+    # Where original uploads are kept. Relative paths resolve against the working directory.
+    storage_root: Path = Path("storage")
+
+    # Extraction limits: bound the work a small but pathological file can cause.
+    max_pdf_pages: int = Field(default=500, gt=0)
+    max_extracted_chars: int = Field(default=5_000_000, gt=0)
+    max_docx_xml_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
 
     # LLM providers. "deterministic" runs offline with no paid API access.
     llm_provider: Literal["deterministic", "gemini"] = "deterministic"

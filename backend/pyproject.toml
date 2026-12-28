@@ -45,3 +45,7 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["postgres: needs a real PostgreSQL+pgvector (set TEST_DATABASE_URL)"]
+
+[tool.ruff.lint.isort]
+# The local alembic/ directory would otherwise make ruff treat the package as first-party.
+known-third-party = ["alembic"]

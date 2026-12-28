@@ -6,6 +6,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.logging import correlation_id_var
@@ -40,12 +42,22 @@ class ValidationFailedError(AppError):
     code = "validation_error"
 
 
+class PayloadTooLargeError(AppError):
+    status_code = 413
+    code = "payload_too_large"
+
+
+class UnsupportedMediaTypeError(AppError):
+    status_code = 415
+    code = "unsupported_media_type"
+
+
 class UnauthorizedError(AppError):
     status_code = 401
     code = "unauthorized"
 
 
-def _body(code: str, message: str, details: Any = None) -> dict[str, Any]:
+def error_body(code: str, message: str, details: Any = None) -> dict[str, Any]:
     return {
         "error": {
             "code": code,
@@ -60,7 +72,7 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(
-            status_code=exc.status_code, content=_body(exc.code, exc.message, exc.details)
+            status_code=exc.status_code, content=error_body(exc.code, exc.message, exc.details)
         )
 
     @app.exception_handler(RequestValidationError)
@@ -69,21 +81,24 @@ def register_error_handlers(app: FastAPI) -> None:
             {"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in exc.errors()
         ]
         return JSONResponse(
-            status_code=422, content=_body("validation_error", "Request validation failed", details)
+            status_code=422,
+            content=error_body("validation_error", "Request validation failed", details),
         )
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
-            content=_body(f"http_{exc.status_code}", str(exc.detail)),
+            content=error_body(f"http_{exc.status_code}", str(exc.detail)),
             headers=getattr(exc, "headers", None),
         )
 
-    @app.exception_handler(Exception)
-    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
-        # Logged with traceback server-side; the client never sees internals.
-        logger.error("unhandled_exception", exc_info=exc)
+    @app.exception_handler(OperationalError)
+    @app.exception_handler(InterfaceError)
+    @app.exception_handler(PoolTimeoutError)
+    async def _database_unavailable(_: Request, exc: SQLAlchemyError) -> JSONResponse:
+        logger.error("database_unavailable", exc_info=exc)
         return JSONResponse(
-            status_code=500, content=_body("internal_error", "An unexpected error occurred")
+            status_code=503,
+            content=error_body("database_unavailable", "The database is temporarily unavailable"),
         )

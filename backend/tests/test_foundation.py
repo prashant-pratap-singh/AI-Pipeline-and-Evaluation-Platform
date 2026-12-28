@@ -85,8 +85,11 @@ def test_app_error_and_unhandled_error_envelopes(make_client, caplog):
     assert r.json()["error"]["details"] == {"id": 1}
 
     with caplog.at_level(logging.ERROR):
-        r = client.get("/boom")
+        r = client.get("/boom", headers={"Origin": "http://localhost:3000"})
     assert r.status_code == 500
     assert "secret internal detail" not in r.text  # internals never leak
     assert r.json()["error"]["code"] == "internal_error"
+    # The errors that most need tracing must keep their correlation ID (and be readable by the UI).
+    assert r.json()["error"]["correlation_id"] == r.headers["x-correlation-id"]
+    assert r.headers["access-control-allow-origin"] == "http://localhost:3000"
     assert any("unhandled_exception" in rec.getMessage() for rec in caplog.records)

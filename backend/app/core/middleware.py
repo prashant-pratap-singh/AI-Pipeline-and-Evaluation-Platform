@@ -5,8 +5,10 @@ import time
 import uuid
 
 from starlette.datastructures import MutableHeaders
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.errors import error_body
 from app.core.logging import correlation_id_var
 
 logger = logging.getLogger("app.access")
@@ -49,3 +51,36 @@ class CorrelationIdMiddleware:
                 },
             )
             correlation_id_var.reset(token)
+
+
+class UnhandledErrorMiddleware:
+    """Turn unexpected exceptions into the standard 500 envelope.
+
+    Starlette runs a handler registered for `Exception` outside all other middleware, where the
+    correlation ID and CORS headers are already gone. This one must be the innermost instead.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception:
+            # Logged with traceback server-side; the client never sees internals.
+            logger.exception("unhandled_exception")
+            if started:
+                raise  # too late to change the response; let the server drop the connection
+            body = error_body("internal_error", "An unexpected error occurred")
+            await JSONResponse(body, status_code=500)(scope, receive, send)

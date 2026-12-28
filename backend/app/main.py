@@ -6,7 +6,11 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import CorrelationIdMiddleware, UnhandledErrorMiddleware
+from app.core.middleware import (
+    BodySizeLimitMiddleware,
+    CorrelationIdMiddleware,
+    UnhandledErrorMiddleware,
+)
 
 
 def create_app() -> FastAPI:
@@ -15,6 +19,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title=settings.app_name, version="0.1.0")
     app.add_middleware(UnhandledErrorMiddleware)  # innermost, so 500s keep their headers
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_upload_bytes + 64 * 1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

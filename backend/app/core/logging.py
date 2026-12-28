@@ -42,3 +42,5 @@ def configure_logging(level: str = "INFO", json_output: bool = True) -> None:
     # Replace only our own handler so repeated calls don't stack and foreign handlers survive.
     root.handlers[:] = [h for h in root.handlers if h.get_name() != _HANDLER_NAME] + [handler]
     root.setLevel(level.upper())
+    # pypdf warnings about malformed files can quote document contents.
+    logging.getLogger("pypdf").setLevel(logging.CRITICAL)

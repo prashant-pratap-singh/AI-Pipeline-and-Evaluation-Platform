@@ -1,4 +1,4 @@
-"""Correlation-ID and access-log middleware (pure ASGI to keep contextvars intact)."""
+"""Correlation-ID, access-log and body-size middleware (pure ASGI to keep contextvars intact)."""
 
 import logging
 import time
@@ -8,7 +8,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.errors import error_body
+from app.core.errors import PayloadTooLargeError, error_body
 from app.core.logging import correlation_id_var
 
 logger = logging.getLogger("app.access")
@@ -84,3 +84,55 @@ class UnhandledErrorMiddleware:
                 raise  # too late to change the response; let the server drop the connection
             body = error_body("internal_error", "An unexpected error occurred")
             await JSONResponse(body, status_code=500)(scope, receive, send)
+
+
+class BodySizeLimitMiddleware:
+    """Reject oversized bodies before the multipart parser spools them to disk.
+
+    Content-Length is checked first, but received bytes are counted too because chunked
+    requests do not declare a length.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        error = PayloadTooLargeError(
+            "Request body is too large", details={"max_bytes": self.max_bytes}
+        )
+        rejection = JSONResponse(
+            error_body(error.code, error.message, error.details), status_code=error.status_code
+        )
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            await rejection(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.max_bytes:
+                raise error  # stops the parser from reading any further
+            return message
+
+        rejected = False
+
+        async def limited_send(message: Message) -> None:
+            # FastAPI reports any error while reading the body as a generic 400, so replace
+            # whatever response the application produces with the accurate one.
+            nonlocal rejected
+            if received <= self.max_bytes:
+                await send(message)
+            elif not rejected:
+                rejected = True
+                await rejection(scope, receive, send)
+
+        await self.app(scope, limited_receive, limited_send)
